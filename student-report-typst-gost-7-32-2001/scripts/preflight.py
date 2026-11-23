@@ -47,16 +47,17 @@ def check_model(model, root):
         if kind == "figure":
             try: asset_path(root, block["path"])
             except ReportError as exc: errors.append(str(exc))
-        # Captions/cells do not count as introductory prose.
-        for node in walk(block):
+        # Check citations in reading order, including a table caption before its cells.
+        content = [block["caption"], block["headers"], block["rows"]] if kind == "table" else block
+        for node in walk(content):
             if node.get("func") == "ref":
                 target = reference_id(node)
                 if target not in ids:
                     errors.append(f"Unknown reference: {target}")
                 if kind in ("paragraph", "list"):
                     seen_refs.add(target)
-                    if target in ids and ids[target]["kind"] == "source" and target not in cited_sources:
-                        cited_sources.append(target)
+                if kind != "source" and target in ids and ids[target]["kind"] == "source" and target not in cited_sources:
+                    cited_sources.append(target)
             if node.get("func") == "raw" and node.get("block"):
                 notes.append(f"Block {i}: check that a terminal listing does not replace a supplied screenshot")
             if node.get("func") == "text" and re.search(r"\b(?:TODO|PLACEHOLDER|lorem ipsum)\b|ЗАПОЛНИТЬ", node.get("text", ""), re.I):

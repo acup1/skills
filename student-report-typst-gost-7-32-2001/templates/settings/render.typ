@@ -90,15 +90,31 @@
       set par(first-line-indent: 0pt, justify: false)
       set figure.caption(position: top)
       show figure: set block(breakable: true)
+      show table.cell: set table.cell(breakable: false)
       figure(table(columns: widths.map(w => w * 1fr), table.header(..b.headers), ..b.rows.flatten()),
         kind: table, caption: b.caption, supplement: [Таблица], numbering: "1", gap: 4pt)
     } else if b.kind == "equation" {
-      block(above: 6pt, below: 6pt, math.equation(b.body, block: true, numbering: n => "(" + b.number + ")"))
+      let explanation = b.at("where", default: none)
+      let equation = math.equation(b.body, block: true, numbering: n => "(" + b.number + ")")
+      block(above: 6pt, below: 6pt, breakable: false, {
+        equation
+        if explanation != none { parbreak(); par(explanation) }
+      })
     } else if b.kind == "list" {
       if b.ordered { enum(..b.items) } else { list(..b.items) }
     } else if b.kind == "source" {
-      set par(first-line-indent: 0pt, hanging-indent: config.first-indent * 1mm)
-      par([#b.number. #b.body])
+      let source-layout = config.at("source-layout", default: none)
+      if source-layout == "paragraph" {
+        set par(justify: false)
+        par([#b.number #b.body])
+      } else if source-layout == "hanging" {
+        set par(first-line-indent: 0pt, justify: false)
+        grid(columns: (config.at("source-indent", default: 12.5) * 1mm, 1fr),
+          align: left, [#b.number.], b.body)
+      } else {
+        set par(first-line-indent: 0pt, hanging-indent: config.first-indent * 1mm)
+        par([#b.number. #b.body])
+      }
     } else if b.kind == "pagebreak" { pagebreak() }
     else { panic("Unsupported report block: " + b.kind) }
     if b.at("id", default: none) != none { [#rendered #label(b.id)] }

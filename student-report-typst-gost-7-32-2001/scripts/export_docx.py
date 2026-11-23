@@ -404,8 +404,14 @@ class Exporter:
                 p.add_run("\t")
                 self.append_math(p, block["body"])
                 p.add_run("\t(" + block["number"] + ")")
-                p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(6)
+                pf = p.paragraph_format
+                pf.space_before = pf.space_after = Pt(6)
+                pf.keep_together = True
                 self.bookmark(p, block)
+                if block.get("where") is not None:
+                    pf.keep_with_next = True
+                    explanation = self.paragraph(block["where"])
+                    explanation.paragraph_format.keep_together = True
             elif kind == "list":
                 num_id = self.list_numbering(block["ordered"])
                 for body in block["items"]:
@@ -416,8 +422,22 @@ class Exporter:
                     props = element("w:numPr"); props.append(element("w:ilvl", w_val=0)); props.append(element("w:numId", w_val=num_id))
                     p._p.get_or_add_pPr().append(props)
             elif kind == "source":
-                p = self.paragraph(indent=False, align=WD_ALIGN_PARAGRAPH.LEFT)
-                p.add_run(block["number"] + ". "); self.inline(p, block["body"]); self.bookmark(p, block)
+                source_layout = self.cfg.get("source-layout")
+                p = self.paragraph(indent=source_layout == "paragraph", align=WD_ALIGN_PARAGRAPH.LEFT)
+                if source_layout == "paragraph":
+                    separator = " "
+                elif source_layout == "hanging":
+                    indent = Mm(self.cfg.get("source-indent", 12.5))
+                    pf = p.paragraph_format
+                    pf.left_indent = indent
+                    pf.first_line_indent = -indent
+                    pf.tab_stops.add_tab_stop(indent)
+                    separator = ".\t"
+                else:
+                    separator = ". "
+                p.add_run(block["number"] + separator)
+                self.inline(p, block["body"])
+                self.bookmark(p, block)
             elif kind == "pagebreak":
                 self.pending_break = True
             else:

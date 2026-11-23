@@ -283,6 +283,109 @@ class ReportTests(unittest.TestCase):
         model = load_model(path / "report.typ")
         self.assertEqual([b["number"] for b in model["blocks"] if b["kind"] == "equation"], ["1.1", "1.2", "2.1"])
 
+    @unittest.skipUnless(shutil.which("pdftotext") and importlib.util.find_spec("docx"), "Poppler and python-docx are required")
+    def test_calculation_and_table_keep_their_parts_together_in_both_formats(self):
+        path = self.project()
+        (path / "report.typ").write_text('''#import "settings/config.typ": config
+#import "settings/metadata.typ": info
+#import "settings/blocks.typ": *
+#import "settings/render.typ": render-report
+#let data-rows = range(35).map(i => ([#(i + 1)], [#("ROWSTART" + str(i)) #linebreak() #("ROWEND" + str(i))]))
+#render-report(config, info, "lab", (
+ section([Расчёт скорости]),
+ ..range(33).map(i => para[FILLER]),
+ para[Средняя скорость определяется по формуле @eq-speed.],
+ formula($v = frac(s, t) = frac("12 м", "4 с") = "3 м/с"$, id: "eq-speed",
+   where: [где $v$ — средняя скорость, м/с; $s$ — длина, м; $t$ — время, с.]),
+ para[Данные представлены в @tab-values.],
+ result-table([Данные испытания @src-method], ([Номер], [ROWHEADER]),
+   (([$v$], [Пример по @src-data]),) + data-rows, id: "tab-values", widths: (1, 3)),
+ structural([Список источников]),
+ source("src-method", [RECORDSTART #linebreak() RECORDCONTINUED]),
+ source("src-data", [Описание исходных данных.]),
+))
+''')
+        model = load_model(path / "report.typ")
+        self.assertEqual(check_model(model, path)[0], [])
+        pdf, docx = path / "report.pdf", path / "report.docx"
+        for command in (("typst", "compile", path / "report.typ", pdf),
+                        (sys.executable, ROOT / "scripts/export_docx.py", path / "report.typ", docx)):
+            result = run(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(check_docx(docx, model)[0], [])
+
+        result = run("pdftotext", "-layout", pdf, "-")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pages = result.stdout.split("\f")
+        formula_page = next(i for i, page in enumerate(pages) if "где" in page)
+        self.assertGreater(formula_page, next(i for i, page in enumerate(pages) if "FILLER" in page))
+        self.assertIn("(1)", pages[formula_page])
+        self.assertIn("3 м/с", pages[formula_page])
+        self.assertIn("по формуле (1).", result.stdout)
+        self.assertNotIn("((1))", result.stdout)
+        self.assertLess(result.stdout.index("[1]"), result.stdout.index("[2]"))
+        row_pages = [page for page in pages if "ROWSTART" in page]
+        self.assertGreater(len(row_pages), 1)
+        for page in row_pages:
+            self.assertIn("ROWHEADER", page)
+            self.assertEqual(page.count("ROWSTART"), page.count("ROWEND"))
+
+        result = run("pdftotext", "-bbox", pdf, "-")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ns_uri = "{http://www.w3.org/1999/xhtml}"
+        record_page = next(p for p in ET.fromstring(result.stdout).iter(ns_uri + "page")
+                           if any(w.text == "RECORDSTART" for w in p.iter(ns_uri + "word")))
+        positions = {w.text: float(w.get("xMin")) for w in record_page.iter(ns_uri + "word")}
+        self.assertAlmostEqual(positions["RECORDSTART"], positions["RECORDCONTINUED"], places=3)
+        self.assertLess(positions["1."], positions["RECORDSTART"])
+
+        with ZipFile(docx) as archive:
+            xml = ET.fromstring(archive.read("word/document.xml"))
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+              "m": "http://schemas.openxmlformats.org/officeDocument/2006/math"}
+        paragraphs = xml.findall("w:body/w:p", ns)
+        eq_index = next(i for i, p in enumerate(paragraphs) if p.find("m:oMath", ns) is not None)
+        equation, explanation = paragraphs[eq_index:eq_index + 2]
+        self.assertIsNotNone(equation.find("w:pPr/w:keepNext", ns))
+        self.assertEqual(equation.find("w:r/w:t", ns).text, "(1)")
+        self.assertIn("3 м/с", [t.text for t in equation.findall(".//m:t", ns)])
+        self.assertTrue(explanation.find("w:r/w:t", ns).text.startswith("где"))
+        self.assertIsNotNone(explanation.find("w:pPr/w:keepLines", ns))
+        rows = xml.findall(".//w:tbl/w:tr", ns)
+        self.assertIsNotNone(rows[0].find("w:trPr/w:tblHeader", ns))
+        self.assertTrue(all(row.find("w:trPr/w:cantSplit", ns) is not None for row in rows))
+        self.assertIn("(1)", [t.text for t in xml.findall(".//w:hyperlink/w:r/w:t", ns)])
+        record = next(p for p in paragraphs if any(t.text == "RECORDSTART" for t in p.findall("w:r/w:t", ns)))
+        indent = record.find("w:pPr/w:ind", ns)
+        tab = record.find("w:pPr/w:tabs/w:tab", ns)
+        attr = "{" + ns["w"] + "}"
+        self.assertEqual(indent.get(attr + "left"), indent.get(attr + "hanging"))
+        self.assertEqual(indent.get(attr + "left"), tab.get(attr + "pos"))
+
+    @unittest.skipUnless(shutil.which("pdftotext") and importlib.util.find_spec("docx"), "Poppler and python-docx are required")
+    def test_strict_bibliography_uses_paragraph_indent_without_period(self):
+        path = self.project("generic", "gost-2001-strict")
+        source, pdf, docx = (path / f"report.{extension}" for extension in ("typ", "pdf", "docx"))
+        for command in (("typst", "compile", source, pdf),
+                        (sys.executable, ROOT / "scripts/export_docx.py", source, docx)):
+            result = run(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        result = run("pdftotext", "-bbox", pdf, "-")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ns_uri = "{http://www.w3.org/1999/xhtml}"
+        record = list(ET.fromstring(result.stdout).iter(ns_uri + "page"))[-1]
+        positions = {w.text: float(w.get("xMin")) for w in record.iter(ns_uri + "word")}
+        self.assertIn("Проверочный", positions)
+        self.assertNotIn("1.", positions)
+        self.assertAlmostEqual(positions["1"], (30 + 12.5) / 25.4 * 72, places=2)
+
+        with ZipFile(docx) as archive:
+            xml = ET.fromstring(archive.read("word/document.xml"))
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        p = xml.findall("w:body/w:p", ns)[-1]
+        self.assertEqual(p.find("w:r/w:t", ns).text, "1 ")
+        self.assertIsNone(p.find("w:pPr/w:ind", ns))  # Inherits first-line indent from Normal.
+
     def test_reference_must_precede_figure(self):
         path = self.project()
         p = path / "chapters/02-main.typ"

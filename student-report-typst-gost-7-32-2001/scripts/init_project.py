@@ -38,6 +38,7 @@ def main():
     elif args.profile == "gost-2001-strict":
         config = config.replace("short-refs: true", "short-refs: false")
         config = config.replace("heading-bold: true", "heading-bold: false")
+        config = config.replace('source-layout: "hanging"', 'source-layout: "paragraph"')
     path.write_text(config, encoding="utf-8")
     meta = target / "settings/metadata.typ"
     text = meta.read_text(encoding="utf-8").replace('year: ""', f'year: "{date.today().year}"')

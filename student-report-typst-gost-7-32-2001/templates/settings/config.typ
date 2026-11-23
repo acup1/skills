@@ -8,6 +8,8 @@
   paragraph-spacing: 0, // pt, extra gap beyond the normal line pitch
   hyphenate: false,
   first-indent: 12.5,
+  source-layout: "hanging", // or "paragraph": GOST 7.32-2001, § 6.13
+  source-indent: 12.5, // mm from the left margin to the start of a bibliography entry
   margins: (left: 30, right: 10, top: 20, bottom: 20),
   heading-bold: true,
   heading-number-suffix: ".", // 1. / 2.3. / 3.1.2.

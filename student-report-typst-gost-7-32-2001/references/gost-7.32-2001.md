@@ -31,14 +31,14 @@ From sections 6.2–6.4:
 - page number is centered at the bottom without a period;
 - the title page is counted but its page number is not printed.
 
-**Explicit user override:** the current student format uses a final period in every heading number (`1.`, `2.3.`) and keeps ordinary lab sections on the current page. These are local rules recorded in SKILL.md, not requirements of the standard. Preserve the user override and distinguish it from a claim of strict compliance.
+**Explicit user override:** the current student format uses a final period in every heading number (`1.`, `2.3.`) and keeps ordinary lab sections on the current page. The [student profiles](student-profile.md#заголовки-и-разрывы) record these local rules. Preserve the user override and distinguish it from a claim of strict compliance.
 
 ## Figures
 
 From section 6.5:
 
 - place a figure directly after the first text that mentions it, or on the next page;
-- every figure must be referenced in the text;
+- every figure must be referenced in the text; colour illustrations are permitted;
 - figures are numbered with Arabic numerals (continuous numbering or numbering within a section is allowed);
 - the full caption form is `Рисунок 1 — Название` and is placed under the figure;
 - strict GOST references use wording such as `...в соответствии с рисунком 2`.
@@ -56,6 +56,7 @@ From section 6.6:
 - header/subheader text has no trailing periods;
 - table font may be smaller than body text according to GOST, but this skill keeps 14 pt when the instructor requires “14 pt everywhere”;
 - the table header must be separated from the body by a line;
+- section 6.6.4 requires a continuation label with the table number above subsequent parts;
 - decorative fills are not required by GOST; the student-lab profile uses plain unfilled tables.
 
 ## Formulas
@@ -63,10 +64,12 @@ From section 6.6:
 From section 6.8:
 
 - formulas/equations are placed on separate lines;
-- leave free space above and below a formula;
+- leave at least one free line above and below a formula;
+- for a long equation, break at a mathematical operator and repeat it on the next line; section 6.8.1 specifies the multiplication sign for such a break;
 - explain symbols and numeric coefficients immediately below, in the order used;
 - numbered formulas use Arabic numerals in parentheses aligned to the right, e.g. `(1)`;
-- text references use the formula number in parentheses.
+- text references use the formula number in parentheses;
+- section 6.8.6 also permits numbering within a section, e.g. `(3.1)`.
 
 ## References to sources
 
@@ -74,7 +77,7 @@ From sections 5.11, 6.9, and 6.13:
 
 - if sources are used, list bibliographic information in the source list;
 - in-text references use the source number in square brackets;
-- the source list follows the order of first appearance in the text and is numbered with Arabic numerals.
+- the source list follows the order of first appearance in the text; Arabic numbers appear without a period, with a first-line indent (6.13).
 
 For short student labs, omit the bibliography only when no outside sources are cited or the instructor explicitly says to omit it.
 

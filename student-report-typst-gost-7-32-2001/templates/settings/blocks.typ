@@ -27,7 +27,7 @@
   kind: "table", caption: caption, headers: headers, rows: rows,
   id: id, widths: widths,
 )
-#let formula(body, id: none) = (kind: "equation", body: body, id: id)
+#let formula(body, id: none, where: none) = (kind: "equation", body: body, id: id, where: where)
 #let bullet-list(items) = (kind: "list", ordered: false, items: items)
 #let numbered-list(items) = (kind: "list", ordered: true, items: items)
 #let source(id, body) = (kind: "source", id: id, body: body)
