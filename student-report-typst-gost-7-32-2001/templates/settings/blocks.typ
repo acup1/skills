@@ -1,11 +1,11 @@
 // Data blocks: PDF and DOCX render the same Typst content.
 #let para(body) = (kind: "paragraph", body: body)
-#let section(body, level: 1, id: none, numbered: true, new-page: none) = (
+#let section(body, level: 1, id: none, numbered: true, new-page: none, ref-text: none) = (
   kind: "heading", body: body, level: level, id: id,
-  numbered: numbered, new-page: new-page, structural: false,
+  numbered: numbered, new-page: new-page, structural: false, ref-text: ref-text,
 )
-#let structural(body, new-page: none) = (
-  kind: "heading", body: body, level: 1, id: none,
+#let structural(body, new-page: none, id: none, ref-text: none) = (
+  kind: "heading", body: body, level: 1, id: id, ref-text: ref-text,
   numbered: false, new-page: new-page, structural: true,
 )
 // Pixel rectangle (x, y, width, height), measured from the top-left corner.
@@ -30,6 +30,10 @@
 #let formula(body, id: none, where: none) = (kind: "equation", body: body, id: id, where: where)
 #let bullet-list(items) = (kind: "list", ordered: false, items: items)
 #let numbered-list(items) = (kind: "list", ordered: true, items: items)
+#let listing(code) = {
+  assert(type(code) == str and code.trim() != "", message: "Expected nonempty listing text")
+  (kind: "listing", code: code)
+}
 #let source(id, body) = (kind: "source", id: id, body: body)
 #let new-page() = (kind: "pagebreak")
 
@@ -59,6 +63,11 @@
           (in-structural-section or config.profile == "student-course"))
       }
       b.insert("new-page", break-before)
+      let alignment = config.heading-align.at(b.level - 1)
+      assert(alignment in ("left", "center"), message: "Heading alignment must be left or center")
+      b.insert("centered", b.structural or alignment == "center")
+      b.insert("uppercase", if b.structural { config.structural-uppercase }
+        else { b.level == 1 and config.heading-uppercase })
       if b.level == 1 { in-structural-section = b.structural }
     }
     let num = ""
@@ -89,5 +98,11 @@
   else if b.kind == "table" { (if short { "табл. " } else { "таблица " }) + b.number }
   else if b.kind == "equation" { "(" + b.number + ")" }
   else if b.kind == "source" { "[" + b.number + "]" }
+  else if b.kind == "heading" and b.number == "" {
+    let name = b.at("ref-text", default: none)
+    assert(type(name) == str and name.trim() != "",
+      message: "Set ref-text for a reference to an unnumbered heading")
+    name
+  }
   else { b.number }
 }

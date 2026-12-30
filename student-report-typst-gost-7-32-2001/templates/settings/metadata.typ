@@ -11,7 +11,7 @@
   variant: "",
   group: "",
   students: (),
-  student-label: "Выполнил:",
+  student-label: none, // automatic singular/plural, or a custom string
   teacher-label: "Проверил:",
   teacher-position: "",
   teacher: "",

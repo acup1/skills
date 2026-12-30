@@ -9,6 +9,7 @@
   hyphenate: false,
   first-indent: 12.5,
   source-layout: "hanging", // or "paragraph": GOST 7.32-2001, § 6.13
+  source-justify: true,
   source-indent: 12.5, // mm from the left margin to the start of a bibliography entry
   margins: (left: 30, right: 10, top: 20, bottom: 20),
   heading-bold: true,
@@ -16,6 +17,11 @@
   heading-space-before: (12, 9, 6), // pt, levels 1–3
   heading-space-after: (6, 6, 3),
   heading-uppercase: false,
+  heading-align: ("left", "left", "left"),
+  structural-uppercase: false,
+  contents-title: "Содержание",
+  repeat-table-header: true,
+  caption-separator: " — ",
   short-refs: true,
   equation-numbering: "continuous", // or "section": (1.1), (1.2), (2.1)
   figure-max-height: 80, // mm, image only; allow extra room for caption

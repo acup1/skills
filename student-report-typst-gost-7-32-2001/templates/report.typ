@@ -11,7 +11,7 @@
 // This file only assembles modules. Content lives in subdirectories.
 #let blocks = introduction + main-part + conclusion
 #if sources.len() > 0 {
-  blocks += (structural([СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ], new-page: true),)
+  blocks += (structural([Список использованных источников], new-page: true),)
   blocks += sources
 }
 #render-report(config, info, title-variant, blocks)

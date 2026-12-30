@@ -3,6 +3,8 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -12,7 +14,7 @@ try:
     from docx import Document
     from docx.image.image import Image as DocxImage
     from docx.enum.style import WD_STYLE_TYPE
-    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_TAB_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_TAB_ALIGNMENT, WD_TAB_LEADER
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Mm, Pt, RGBColor
@@ -43,6 +45,12 @@ def math_nodes(value):
         return [node for child in value["children"] for node in math_nodes(child)]
     if kind in ("text", "symbol", "space"):
         run = element("m:r")
+        # Quoted units and textual indices are upright. Mathematical symbols
+        # retain the equation font's normal treatment of variables.
+        if kind == "text" and any(char.isalpha() for char in value["text"]):
+            props = element("m:rPr")
+            props.append(element("m:nor"))
+            run.append(props)
         text = element("m:t")
         text.set(qn("xml:space"), "preserve")
         text.text = " " if kind == "space" else value["text"]
@@ -108,6 +116,10 @@ class Exporter:
         self.targets = {b["id"]: b for b in model["blocks"] if b.get("id")}
         self.bookmarks = {key: (i, f"sr_{i}") for i, key in enumerate(self.targets, 1)}
         self.width = 210 - self.cfg["margins"]["left"] - self.cfg["margins"]["right"]
+        self.toc_pages = {}
+        self.has_title = model["title"] != "none"
+        self.heading_num = self.source_num = None
+        self.after_table = False
         self.setup()
 
     def setup(self):
@@ -116,10 +128,13 @@ class Exporter:
         for side, value in self.cfg["margins"].items():
             setattr(sec, side + "_margin", Mm(value))
         sec.footer_distance = Mm(10)
-        sec.different_first_page_header_footer = True
-        if "TOC Heading" not in self.doc.styles:
-            self.doc.styles.add_style("TOC Heading", WD_STYLE_TYPE.PARAGRAPH)
-        for name in ("Normal", "Caption", "Heading 1", "Heading 2", "Heading 3", "TOC Heading"):
+        sec.different_first_page_header_footer = self.has_title
+        toc_styles = ("TOC Heading", "TOC 1", "TOC 2", "TOC 3")
+        for name in toc_styles:
+            if name not in self.doc.styles:
+                self.doc.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+            self.doc.styles[name].base_style = self.doc.styles["Normal"]
+        for name in ("Normal", "Caption", "Heading 1", "Heading 2", "Heading 3", *toc_styles):
             style = self.doc.styles[name]
             style.font.name = self.cfg["font"]
             style.font.size = Pt(self.cfg["font-size"])
@@ -132,6 +147,10 @@ class Exporter:
                 if "theme" in attr.lower(): del fonts.attrib[attr]
             for attr in ("ascii", "hAnsi", "eastAsia", "cs"):
                 fonts.set(qn("w:" + attr), self.cfg["font"])
+            color = rp.find(qn("w:color"))
+            for key in tuple(color.attrib):
+                if "theme" in key.lower():
+                    del color.attrib[key]
             rp.append(element("w:lang", w_val="ru-RU"))
             pf = style.paragraph_format
             pf.line_spacing = self.cfg["line-spacing"]
@@ -141,6 +160,9 @@ class Exporter:
             props.append(element("w:suppressAutoHyphens", w_val="true" if name.startswith("Heading") or name == "TOC Heading" or not self.cfg.get("hyphenate", False) else "false"))
             pf.first_line_indent = Mm(self.cfg["first-indent"] if name == "Normal" else 0)
             pf.widow_control = True
+            if name in toc_styles[1:]:
+                pf.left_indent = Mm((int(name[-1]) - 1) * self.cfg["first-indent"])
+                pf.tab_stops.add_tab_stop(Mm(self.width), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
             if name.startswith("Heading") or name == "TOC Heading":
                 level = int(name[-1]) if name.startswith("Heading") else 1
                 pf.keep_with_next = True
@@ -155,7 +177,7 @@ class Exporter:
         p = sec.footer.paragraphs[0]
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.first_line_indent = Mm(0)
-        self.field(p, "PAGE", "2")
+        self.field(p, "PAGE", "2" if self.has_title else "1")
         settings = self.doc.settings.element
         settings.append(element("w:updateFields", w_val="true"))
         settings.append(element("w:autoHyphenation", w_val="true" if self.cfg.get("hyphenate", False) else "false"))
@@ -170,20 +192,29 @@ class Exporter:
         self.doc.core_properties.author = "; ".join(self.info["students"])
 
     @staticmethod
-    def field(paragraph, code, cached=""):
-        paragraph.add_run()._r.append(element("w:fldChar", w_fldCharType="begin"))
+    def field_start(paragraph, code):
+        paragraph.add_run()._r.append(element("w:fldChar", w_fldCharType="begin", w_dirty="true"))
         instruction = element("w:instrText"); instruction.text = " " + code + " "
         instruction.set(qn("xml:space"), "preserve")
         paragraph.add_run()._r.append(instruction)
         paragraph.add_run()._r.append(element("w:fldChar", w_fldCharType="separate"))
-        paragraph.add_run(cached)
+
+    @classmethod
+    def field(cls, paragraph, code, cached=""):
+        cls.field_start(paragraph, code)
+        result = paragraph.add_run(cached)
         paragraph.add_run()._r.append(element("w:fldChar", w_fldCharType="end"))
+        return result
 
     def paragraph(self, body=None, align=WD_ALIGN_PARAGRAPH.JUSTIFY, indent=True, style=None):
         p = self.doc.add_paragraph(style=style)
         if self.pending_break:
             p.paragraph_format.page_break_before = True
             self.pending_break = False
+        if self.after_table:
+            if style is None and not p.paragraph_format.page_break_before:
+                p.paragraph_format.space_before = Pt(6)
+            self.after_table = False
         p.alignment = align
         if not indent:
             p.paragraph_format.first_line_indent = Mm(0)
@@ -198,7 +229,7 @@ class Exporter:
             props = element("w:rPr")
             props.append(element("w:rFonts", w_ascii=self.cfg["math-font"], w_hAnsi=self.cfg["math-font"], w_cs=self.cfg["math-font"]))
             props.append(element("w:sz", w_val=round(self.cfg["font-size"] * 2)))
-            run.insert(0, props)
+            run.insert(1 if run.find(qn("m:rPr")) is not None else 0, props)
         paragraph._p.append(node)
 
     def inline(self, p, value, bold=None, italic=None):
@@ -299,18 +330,106 @@ class Exporter:
         p.paragraph_format.keep_together = True
         self.pending_break = True
 
-    def list_numbering(self, ordered):
+    def numbering(self, kind):
+        """One sequence per list, shared across chapters or bibliography entries."""
         numbering = self.doc.part.numbering_part.element
-        abstract_id = max([int(n.get(qn("w:abstractNumId"))) for n in numbering.findall(qn("w:abstractNum"))] + [-1]) + 1
-        num_id = max([int(n.get(qn("w:numId"))) for n in numbering.findall(qn("w:num"))] + [0]) + 1
+        abstract_id = max((int(n.get(qn("w:abstractNumId")))
+                           for n in numbering.findall(qn("w:abstractNum"))), default=-1) + 1
+        num_id = max((int(n.get(qn("w:numId")))
+                      for n in numbering.findall(qn("w:num"))), default=0) + 1
         abstract = element("w:abstractNum", w_abstractNumId=abstract_id)
-        lvl = element("w:lvl", w_ilvl=0)
-        lvl.append(element("w:start", w_val=1))
-        lvl.append(element("w:numFmt", w_val="decimal" if ordered else "bullet"))
-        lvl.append(element("w:lvlText", w_val="%1." if ordered else "–"))
-        abstract.append(lvl); numbering.append(abstract)
-        num = element("w:num", w_numId=num_id); num.append(element("w:abstractNumId", w_val=abstract_id)); numbering.append(num)
+        heading = kind == "heading"
+        source = kind == "source"
+        hanging = source and self.cfg.get("source-layout", "hanging") == "hanging"
+        abstract.append(element("w:multiLevelType", w_val="multilevel" if heading else "singleLevel"))
+        for index in range(3 if heading else 1):
+            lvl = element("w:lvl", w_ilvl=index)
+            lvl.append(element("w:start", w_val=1))
+            lvl.append(element("w:numFmt", w_val="bullet" if kind == "bullet" else "decimal"))
+            if index:
+                lvl.append(element("w:lvlRestart", w_val=index))
+            if heading:
+                label = ".".join(f"%{i+1}" for i in range(index + 1)) + self.cfg.get("heading-number-suffix", ".")
+            elif kind == "bullet":
+                label = "–"
+            else:
+                label = "%1" if source and not hanging else "%1."
+            tab = hanging or kind in ("bullet", "ordered")
+            lvl.append(element("w:suff", w_val="tab" if tab else "space"))
+            lvl.append(element("w:lvlText", w_val=label))
+            lvl.append(element("w:lvlJc", w_val="left"))
+            props = element("w:pPr")
+            if tab:
+                offset = self.cfg.get("source-indent", 12.5) if hanging else 8
+                left = offset if hanging else self.cfg["first-indent"] + offset
+                tabs = element("w:tabs")
+                tabs.append(element("w:tab", w_val="num", w_pos=Mm(left).twips))
+                props.append(tabs)
+                props.append(element("w:ind", w_left=Mm(left).twips, w_hanging=Mm(offset).twips))
+            else:
+                props.append(element("w:ind", w_left=0, w_firstLine=Mm(self.cfg["first-indent"]).twips if source else 0))
+            lvl.append(props)
+            font = self.cfg["font"]
+            runs = element("w:rPr")
+            runs.append(element("w:rFonts", w_ascii=font, w_hAnsi=font, w_eastAsia=font, w_cs=font))
+            runs.append(element("w:color", w_val="000000"))
+            runs.append(element("w:sz", w_val=round(self.cfg["font-size"] * 2)))
+            lvl.append(runs)
+            abstract.append(lvl)
+        # OOXML orders all abstract definitions before the concrete instances.
+        numbering.insert_element_before(abstract, "w:num", "w:numIdMacAtCleanup")
+        num = element("w:num", w_numId=num_id)
+        num.append(element("w:abstractNumId", w_val=abstract_id))
+        numbering.insert_element_before(num, "w:numIdMacAtCleanup")
         return num_id
+
+    @staticmethod
+    def number_paragraph(p, num_id, level=0):
+        props = p._p.get_or_add_pPr().get_or_add_numPr()
+        props.get_or_add_ilvl().val = level
+        props.get_or_add_numId().val = num_id
+
+    def heading_text(self, p, block):
+        first = len(p.runs)
+        self.inline(p, block["body"])
+        legacy = block["structural"] or (block["level"] == 1 and self.cfg["heading-uppercase"])
+        if block.get("uppercase", legacy):
+            for run in p.runs[first:]:
+                run.text = run.text.upper()
+
+    def contents(self):
+        depth = self.cfg["contents-depth"]
+        entries = [(i, b) for i, b in enumerate(self.model["blocks"])
+                   if b["kind"] == "heading" and b["level"] <= depth]
+        if not entries:
+            raise ReportError("Contents requested without headings in the selected depth")
+        title = self.paragraph(self.cfg.get("contents-title", "СОДЕРЖАНИЕ"),
+                               WD_ALIGN_PARAGRAPH.CENTER, False, style="TOC Heading")
+        control = element("w:sdt")
+        props = element("w:sdtPr")
+        gallery = element("w:docPartObj")
+        gallery.append(element("w:docPartGallery", w_val="Table of Contents"))
+        gallery.append(element("w:docPartUnique"))
+        props.append(gallery)
+        control.append(props)
+        body = element("w:sdtContent")
+        control.append(body)
+        title._p.addprevious(control)
+        body.append(title._p)
+        # Cache the headings for readers that do not evaluate fields. Pagination
+        # belongs to Word. A nested PAGEREF must never use a Typst page number.
+        for i, block in entries:
+            p = self.paragraph(align=WD_ALIGN_PARAGRAPH.LEFT, indent=False, style=f'TOC {block["level"]}')
+            if i == entries[0][0]:
+                self.field_start(p, f'TOC \\o "1-{depth}" \\h \\z \\u')
+            if block["number"]:
+                p.add_run(block["number"] + " ")
+            self.heading_text(p, block)
+            p.add_run("\t")
+            self.toc_pages[i] = self.field(p, f"PAGEREF sr_heading_{i} \\h")
+            body.append(p._p)
+        p.add_run()._r.append(element("w:fldChar", w_fldCharType="end"))
+        self.pending_break = True
 
     def add_report_picture(self, paragraph, path, block):
         """Use original media plus native DrawingML crop; preserve visible aspect ratio."""
@@ -337,14 +456,69 @@ class Exporter:
             fill.insert(1, rect)
         return shape
 
+    def refresh_toc(self):
+        """Cache page numbers from the DOCX layout without resaving Word XML in Writer."""
+        if not self.toc_pages:
+            return
+        try:
+            from pypdf import PdfReader
+            from pypdf.errors import PyPdfError
+        except ImportError as exc:
+            raise ReportError("--refresh-toc requires pypdf") from exc
+        office = shutil.which("soffice") or shutil.which("libreoffice")
+        if not office:
+            raise ReportError("--refresh-toc requires LibreOffice")
+        headings = [(i, b) for i, b in enumerate(self.model["blocks"]) if b["kind"] == "heading"]
+        titles = [p.text for p in self.doc.paragraphs if p.style.style_id in ("Heading1", "Heading2", "Heading3")]
+
+        def flatten(items):
+            for item in items:
+                if isinstance(item, list):
+                    yield from flatten(item)
+                else:
+                    yield item
+
+        with tempfile.TemporaryDirectory(prefix="report-toc-") as directory:
+            folder = Path(directory).resolve()
+            for attempt in range(3):
+                docx = folder / f"report-{attempt}.docx"
+                self.doc.save(docx)
+                try:
+                    result = subprocess.run(
+                        [office, "-env:UserInstallation=" + (folder / "profile").as_uri(),
+                         "--headless", "--convert-to", "pdf", "--outdir", str(folder), str(docx)],
+                        capture_output=True, text=True, timeout=120)
+                except subprocess.TimeoutExpired as exc:
+                    raise ReportError("DOCX pagination timed out") from exc
+                pdf = docx.with_suffix(".pdf")
+                if result.returncode or not pdf.is_file():
+                    raise ReportError("DOCX pagination failed: " + (result.stderr or result.stdout).strip())
+                try:
+                    reader = PdfReader(pdf)
+                    outline = [(item.title, reader.get_destination_page_number(item)) for item in flatten(reader.outline)]
+                except PyPdfError as exc:
+                    raise ReportError(f"Cannot read the rendered DOCX outline: {exc}") from exc
+                if len(outline) != len(headings) or len(titles) != len(headings):
+                    raise ReportError("Rendered DOCX outline does not match the report headings")
+                changed = False
+                for (i, block), title, (actual, page) in zip(headings, titles, outline):
+                    expected = block["number"] + title
+                    if "".join(actual.split()) != "".join(expected.split()) or page is None or page < 0:
+                        raise ReportError(f"Check the rendered DOCX heading and its page: {actual}")
+                    if i in self.toc_pages and self.toc_pages[i].text != str(page + 1):
+                        self.toc_pages[i].text = str(page + 1)
+                        changed = True
+                if not changed:
+                    return
+            raise ReportError("DOCX pagination did not stabilize after updating the TOC")
+
     def render(self):
-        self.title()
+        if self.has_title:
+            self.title()
         if self.cfg["contents"]:
-            self.paragraph("СОДЕРЖАНИЕ", WD_ALIGN_PARAGRAPH.CENTER, False, style="TOC Heading")
-            p = self.paragraph(indent=False)
-            self.field(p, f'TOC \\o "1-{self.cfg["contents-depth"]}" \\h \\z \\u')
-            self.pending_break = True
-        for block in self.model["blocks"]:
+            self.contents()
+        separator = self.cfg.get("caption-separator", " – ")
+        for index, block in enumerate(self.model["blocks"]):
             kind = block["kind"]
             if kind == "paragraph":
                 self.paragraph(block["body"])
@@ -353,12 +527,19 @@ class Exporter:
                 p.paragraph_format.page_break_before = bool(block["new-page"] or p.paragraph_format.page_break_before)
                 p.paragraph_format.keep_with_next = True
                 p.paragraph_format.keep_together = True
-                upper = block["structural"] or (block["level"] == 1 and self.cfg["heading-uppercase"])
-                p.alignment = WD_ALIGN_PARAGRAPH.CENTER if upper else WD_ALIGN_PARAGRAPH.LEFT
-                if block["number"]: p.add_run(block["number"] + " ")
-                self.inline(p, block["body"])
-                if upper:
-                    for run in p.runs: run.text = run.text.upper()
+                legacy = block["structural"] or (block["level"] == 1 and self.cfg["heading-uppercase"])
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER if block.get("centered", legacy) else WD_ALIGN_PARAGRAPH.LEFT
+                if block["number"]:
+                    if self.heading_num is None:
+                        self.heading_num = self.numbering("heading")
+                    self.number_paragraph(p, self.heading_num, block["level"] - 1)
+                in_contents = self.cfg["contents"] and block["level"] <= self.cfg["contents-depth"]
+                if in_contents:
+                    mark = len(self.bookmarks) + index + 1
+                    p._p.append(element("w:bookmarkStart", w_id=mark, w_name=f"sr_heading_{index}"))
+                self.heading_text(p, block)
+                if in_contents:
+                    p._p.append(element("w:bookmarkEnd", w_id=mark))
                 self.bookmark(p, block)
             elif kind == "figure":
                 path = asset_path(self.root, block["path"])
@@ -368,13 +549,13 @@ class Exporter:
                 p.paragraph_format.keep_with_next = True
                 self.add_report_picture(p, path, block)
                 p = self.paragraph(align=WD_ALIGN_PARAGRAPH.CENTER, indent=False, style="Caption")
-                p.add_run(f'Рисунок {block["number"]} – '); self.inline(p, block["caption"])
+                p.add_run(f'Рисунок {block["number"]}{separator}'); self.inline(p, block["caption"])
                 p.paragraph_format.keep_together = True
                 p.paragraph_format.space_after = Pt(6)
                 self.bookmark(p, block)
             elif kind == "table":
                 p = self.paragraph(align=WD_ALIGN_PARAGRAPH.LEFT, indent=False, style="Caption")
-                p.add_run(f'Таблица {block["number"]} – '); self.inline(p, block["caption"])
+                p.add_run(f'Таблица {block["number"]}{separator}'); self.inline(p, block["caption"])
                 p.paragraph_format.keep_with_next = True; self.bookmark(p, block)
                 rows = [block["headers"]] + block["rows"]
                 widths = block["widths"] or [1] * len(rows[0])
@@ -390,13 +571,14 @@ class Exporter:
                     cells = table.add_row().cells
                     trpr = table.rows[-1]._tr.get_or_add_trPr()
                     trpr.append(element("w:cantSplit"))
-                    if i == 0: trpr.append(element("w:tblHeader", w_val="true"))
+                    if i == 0 and self.cfg.get("repeat-table-header", True): trpr.append(element("w:tblHeader", w_val="true"))
                     for cell, body, width in zip(cells, row, widths):
                         cell.width = Mm(self.width * width / sum(widths))
                         p = cell.paragraphs[0]
                         p.paragraph_format.first_line_indent = Mm(0)
                         p.alignment = WD_ALIGN_PARAGRAPH.LEFT
                         self.inline(p, body)
+                self.after_table = True
             elif kind == "equation":
                 p = self.paragraph(indent=False, align=WD_ALIGN_PARAGRAPH.LEFT)
                 p.paragraph_format.tab_stops.add_tab_stop(Mm(self.width / 2), WD_TAB_ALIGNMENT.CENTER)
@@ -413,30 +595,28 @@ class Exporter:
                     explanation = self.paragraph(block["where"])
                     explanation.paragraph_format.keep_together = True
             elif kind == "list":
-                num_id = self.list_numbering(block["ordered"])
+                num_id = self.numbering("ordered" if block["ordered"] else "bullet")
                 for body in block["items"]:
                     p = self.paragraph(body, indent=False)
-                    pf = p.paragraph_format
-                    pf.left_indent = Mm(self.cfg["first-indent"] + 6)
-                    pf.first_line_indent = Mm(-6)
-                    props = element("w:numPr"); props.append(element("w:ilvl", w_val=0)); props.append(element("w:numId", w_val=num_id))
-                    p._p.get_or_add_pPr().append(props)
+                    p.paragraph_format.left_indent = Mm(self.cfg["first-indent"] + 8)
+                    p.paragraph_format.first_line_indent = Mm(-8)
+                    self.number_paragraph(p, num_id)
+            elif kind == "listing":
+                # Plain text, with editable lines and no syntax highlighting.
+                for line in block["code"].splitlines():
+                    self.paragraph(line, WD_ALIGN_PARAGRAPH.LEFT, indent=False)
             elif kind == "source":
-                source_layout = self.cfg.get("source-layout")
-                p = self.paragraph(indent=source_layout == "paragraph", align=WD_ALIGN_PARAGRAPH.LEFT)
-                if source_layout == "paragraph":
-                    separator = " "
-                elif source_layout == "hanging":
+                if self.source_num is None:
+                    self.source_num = self.numbering("source")
+                hanging = self.cfg.get("source-layout", "hanging") == "hanging"
+                align = WD_ALIGN_PARAGRAPH.JUSTIFY if self.cfg.get("source-justify", False) else WD_ALIGN_PARAGRAPH.LEFT
+                p = self.paragraph(block["body"], indent=not hanging, align=align)
+                self.number_paragraph(p, self.source_num)
+                if hanging:
                     indent = Mm(self.cfg.get("source-indent", 12.5))
-                    pf = p.paragraph_format
-                    pf.left_indent = indent
-                    pf.first_line_indent = -indent
-                    pf.tab_stops.add_tab_stop(indent)
-                    separator = ".\t"
-                else:
-                    separator = ". "
-                p.add_run(block["number"] + separator)
-                self.inline(p, block["body"])
+                    p.paragraph_format.left_indent = indent
+                    p.paragraph_format.first_line_indent = -indent
+                    p.paragraph_format.tab_stops.add_tab_stop(indent)
                 self.bookmark(p, block)
             elif kind == "pagebreak":
                 self.pending_break = True
@@ -449,6 +629,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source", type=Path)
     ap.add_argument("output", type=Path, nargs="?")
+    ap.add_argument("--refresh-toc", action="store_true",
+                    help="Cache verified TOC page numbers using LibreOffice and pypdf")
     args = ap.parse_args()
     source = args.source.resolve()
     output = (args.output or source.with_suffix(".docx")).resolve()
@@ -457,7 +639,10 @@ def main():
     temp = None
     try:
         model = load_model(source)
-        doc = Exporter(model, source.parent).render()
+        exporter = Exporter(model, source.parent)
+        doc = exporter.render()
+        if args.refresh_toc:
+            exporter.refresh_toc()
         output.parent.mkdir(parents=True, exist_ok=True)
         fd, temp = tempfile.mkstemp(suffix=".docx", dir=output.parent)
         os.close(fd)
@@ -465,7 +650,10 @@ def main():
         os.replace(temp, output)
         print(f"Created {output}")
         if model["config"]["contents"]:
-            print("TOC is a Word field: update all fields in Word/LibreOffice before checking pagination.")
+            if args.refresh_toc:
+                print("TOC page numbers checked in LibreOffice. Refresh fields after changing layout in Word.")
+            else:
+                print("TOC page numbers pending: update the field in Word or export with --refresh-toc.")
         print("Check Word pagination separately from Typst PDF; both use the same source content.")
     except (ReportError, OSError, ValueError) as exc:
         ap.exit(1, f"DOCX ERROR: {exc}\n")

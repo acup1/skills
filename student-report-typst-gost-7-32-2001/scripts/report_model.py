@@ -13,12 +13,19 @@ def load_model(source):
     if not source.is_file():
         raise ReportError(f"Typst source not found: {source}")
     try:
-        result = subprocess.run(
-            ["typst", "query", "--root", str(source.parent), str(source),
-             "<report-data>", "--field", "value", "--one"],
-            text=True, capture_output=True, timeout=120, check=False)
+        # Use the document context where available, keeping older Typst installations usable.
+        help_result = subprocess.run(["typst", "eval", "--help"], text=True, capture_output=True, timeout=10)
+        if help_result.returncode == 0 and "--in " in help_result.stdout:
+            expression = ('{ let items = query(<report-data>); '
+                          'assert(items.len() == 1, message: "Expected exactly one report-data block"); '
+                          'items.first().value }')
+            command = ["typst", "eval", "--root", str(source.parent), "--in", str(source), expression]
+        else:
+            command = ["typst", "query", "--root", str(source.parent), str(source),
+                       "<report-data>", "--field", "value", "--one"]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ReportError(f"Cannot run typst query: {exc}") from exc
+        raise ReportError(f"Cannot evaluate Typst report: {exc}") from exc
     if result.returncode or "unknown font family" in result.stderr:
         raise ReportError(result.stderr.strip() or "Typst query failed")
     if result.stderr.strip():
@@ -60,6 +67,11 @@ def reference_text(block, short=True):
         return f"({number})"
     if kind == "source":
         return f"[{number}]"
+    if kind == "heading" and not number:
+        label = block.get("ref-text")
+        if not isinstance(label, str) or not label.strip():
+            raise ReportError("Set ref-text for a reference to an unnumbered heading")
+        return label
     return number
 
 

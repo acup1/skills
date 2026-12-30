@@ -276,7 +276,13 @@ class ReportTests(unittest.TestCase):
                     self.assertEqual(actual, expected)
                     if head["number"]:
                         text = "".join(t.text or "" for t in paragraph.findall(".//w:t", ns))
-                        self.assertTrue(text.startswith(head["number"] + " "), text)
+                        self.assertFalse(text.startswith(head["number"] + " "), text)
+                        num = paragraph.find("w:pPr/w:numPr", ns)
+                        self.assertIsNotNone(num)
+                        self.assertEqual(num.find("w:ilvl", ns).get("{" + ns["w"] + "}val"), str(head["level"] - 1))
+                    else:
+                        self.assertIsNone(paragraph.find("w:pPr/w:numPr", ns))
+                self.assertEqual(check_docx(path / "report.docx", model)[0], [])
 
     def test_section_equations_reset_only_at_chapter(self):
         path = self.project("mai-course", "student-course")
@@ -383,8 +389,165 @@ class ReportTests(unittest.TestCase):
             xml = ET.fromstring(archive.read("word/document.xml"))
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         p = xml.findall("w:body/w:p", ns)[-1]
-        self.assertEqual(p.find("w:r/w:t", ns).text, "1 ")
+        self.assertEqual(p.find("w:r/w:t", ns).text, "Проверочный источник.")
+        self.assertIsNotNone(p.find("w:pPr/w:numPr", ns))
+        self.assertEqual(check_docx(docx, load_model(source))[0], [])
         self.assertIsNone(p.find("w:pPr/w:ind", ns))  # Inherits first-line indent from Normal.
+
+    @unittest.skipUnless(importlib.util.find_spec("docx"), "python-docx is required")
+    def test_word_control_and_independent_numbering_are_required(self):
+        from docx import Document
+        from docx.oxml.ns import qn
+        from export_docx import Exporter
+        path = self.project("mai-course", "student-course")
+        model = load_model(path / "report.typ")
+        output = path / "report.docx"
+        exporter = Exporter(model, path)
+        exporter.render().save(output)
+        self.assertEqual(check_docx(output, model)[0], [])
+        doc = Document(output)
+        headings = [p for p in doc.paragraphs if p.style.style_id.startswith("Heading")]
+        self.assertEqual(headings[1].text, "Первая глава")
+        self.assertEqual(headings[1].alignment.name, "CENTER")
+        self.assertIsNone(headings[0]._p.pPr.numPr)
+        chapter_id = headings[1]._p.pPr.numPr.numId.val
+        self.assertEqual(chapter_id, headings[2]._p.pPr.numPr.numId.val)
+        self.assertNotEqual(doc.paragraphs[-1]._p.pPr.numPr.numId.val, chapter_id)
+        self.assertEqual(doc.paragraphs[-1].alignment.name, "JUSTIFY")
+        control = doc._element.body.find(qn("w:sdt"))
+        self.assertIsNotNone(control)
+        self.assertEqual(len([v for v in control.iter(qn("w:instrText")) if v.text.strip().startswith("PAGEREF")]), 7)
+        for defect in ("heading", "source", "field", "numbering", "script-font"):
+            with self.subTest(defect=defect):
+                bad = Document(output)
+                if defect == "heading":
+                    p = next(p for p in bad.paragraphs if p.text == "Первая глава")
+                    p._p.pPr.remove(p._p.pPr.numPr)
+                    p.text = "1. Первая глава"
+                elif defect == "source":
+                    p = bad.paragraphs[-1]
+                    p._p.pPr.remove(p._p.pPr.numPr)
+                    p.text = "1. " + p.text
+                elif defect == "field":
+                    next(bad._element.body.iter(qn("w:instrText"))).text = ' TOC '
+                elif defect == "numbering":
+                    bad.paragraphs[-1]._p.pPr.numPr.numId.val = chapter_id
+                else:
+                    bad.styles["TOC 1"].element.rPr.rFonts.set(qn("w:hAnsi"), "Arial")
+                bad.save(path / "bad.docx")
+                self.assertTrue(check_docx(path / "bad.docx", model)[0])
+
+    @unittest.skipUnless(importlib.util.find_spec("docx"), "python-docx is required")
+    def test_short_work_without_title_and_plain_listing(self):
+        from docx import Document
+        from docx.oxml.ns import qn
+        path = self.base / "untitled"
+        result = run(sys.executable, ROOT / "scripts/init_project.py", path, "--title", "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        src = path / "report.typ"
+        cfg = path / "settings/config.typ"
+        cfg.write_text(cfg.read_text().replace("repeat-table-header: true", "repeat-table-header: false")
+                       .replace('("left", "left", "left")', '("center", "left", "left")'))
+        src.write_text(src.read_text().split("#let blocks =")[0] + r'''#import "settings/blocks.typ": *
+#render-report(config, info, title-variant, (
+ section([Проверка]), para[Команда `sample` и данные @tab.],
+ result-table([Расчёт], ([Имя], [Значение]), (([a], [25]),), id: "tab"),
+ listing("a = 25\nprint(a)"),
+ structural([Вывод], new-page: false), para[Значение совпало.],
+))
+''')
+        model = load_model(src)
+        self.assertEqual(check_model(model, path)[0], [])
+        for command in (("typst", "compile", src), (sys.executable, ROOT / "scripts/export_docx.py", src)):
+            result = run(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(check_docx(path / "report.docx", model)[0], [])
+        doc = Document(path / "report.docx")
+        self.assertFalse(doc.sections[0].different_first_page_header_footer)
+        self.assertEqual(doc.paragraphs[0].alignment.name, "CENTER")
+        self.assertEqual(doc.paragraphs[-2].text, "Вывод")
+        self.assertEqual([p.text for p in doc.paragraphs[-4:-2]], ["a = 25", "print(a)"])
+        self.assertFalse(list(doc._element.body.iter(qn("w:tblHeader"))))
+        if shutil.which("pdftotext"):
+            pdf = run("pdftotext", "-layout", path / "report.pdf", "-")
+            self.assertIn("1. Проверка", pdf.stdout)
+            self.assertIn("print(a)", pdf.stdout)
+            self.assertEqual(pdf.stdout.count("\f"), 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("docx") and importlib.util.find_spec("pypdf")
+                         and (shutil.which("soffice") or shutil.which("libreoffice")) and shutil.which("pdftotext"),
+                         "LibreOffice, pypdf, python-docx and Poppler are required")
+    def test_toc_cache_matches_rendered_word_pages(self):
+        from pypdf import PdfReader
+        path = self.project("mai-course", "student-course")
+        src, docx = path / "report.typ", path / "report.docx"
+        result = run(sys.executable, ROOT / "scripts/export_docx.py", src, "--refresh-toc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(check_docx(docx, load_model(src))[0], [])
+        result = run(shutil.which("soffice") or shutil.which("libreoffice"),
+                     "-env:UserInstallation=" + (path / "office").as_uri(),
+                     "--headless", "--convert-to", "pdf", "--outdir", path, docx)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pdf = path / "report.pdf"
+        reader = PdfReader(pdf)
+        pages = run("pdftotext", "-layout", pdf, "-").stdout.split("\f")
+        self.assertIn("Содержание", pages[1])
+        self.assertIn("1.1. Подраздел", pages[1])
+        top = [v for v in reader.outline if not isinstance(v, list)]
+        self.assertEqual([v.title for v in top][1:3], ["1. Первая глава", "2. Вторая глава"])
+        for entry in top:
+            number = reader.get_destination_page_number(entry) + 1
+            self.assertIn(entry.title, pages[number - 1])
+            self.assertTrue(any(entry.title in line and line.rstrip().endswith(str(number))
+                                for line in pages[1].splitlines()), pages[1])
+        self.assertIn("1. Проверочный источник.", " ".join(pages[-2].split()))
+
+    @unittest.skipUnless(importlib.util.find_spec("docx"), "python-docx is required")
+    def test_appendix_reference_and_upright_units(self):
+        path = self.project()
+        src = path / "report.typ"
+        src.write_text(src.read_text().split("#let blocks =")[0] + r'''#import "settings/blocks.typ": *
+#let letter = "А"
+#render-report(config, info, "lab", (
+ section([Расчёт]), para[Листинг приведён в приложении~@app-code.],
+ formula($t_"А" = "5 мс"$),
+ structural([Приложение #letter #linebreak() Программа расчёта],
+    id: "app-code", ref-text: letter),
+ listing("print(5)"),
+))
+''')
+        for command in (("typst", "compile", src), (sys.executable, ROOT / "scripts/export_docx.py", src)):
+            result = run(*command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        model = load_model(src)
+        self.assertEqual(check_model(model, path)[0], [])
+        docx = path / "report.docx"
+        self.assertEqual(check_docx(docx, model)[0], [])
+        if shutil.which("pdftotext"):
+            pdf = run("pdftotext", "-layout", path / "report.pdf", "-")
+            self.assertIn("приложении А.", " ".join(pdf.stdout.split()))
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+              "m": "http://schemas.openxmlformats.org/officeDocument/2006/math"}
+        with ZipFile(docx) as archive:
+            xml = ET.fromstring(archive.read("word/document.xml"))
+        self.assertEqual(xml.find(".//w:hyperlink/w:r/w:t", ns).text, "А")
+        upright = {r.find("m:t", ns).text for r in xml.findall(".//m:r", ns)
+                   if r.find("m:rPr/m:nor", ns) is not None}
+        self.assertIn("5 мс", upright)
+        self.assertNotIn("t", upright)
+        src.write_text(src.read_text().replace(", ref-text: letter", ""))
+        with self.assertRaisesRegex(ReportError, "ref-text"):
+            load_model(src)
+
+    def test_title_label_tracks_team_size_and_honors_override(self):
+        path = self.project()
+        source = path / "report.typ"
+        meta = path / "settings/metadata.typ"
+        self.assertEqual(load_model(source)["info"]["student-label"], "Выполнил:")
+        meta.write_text(meta.read_text().replace('("Иванов И. И.",)', '("Иванов И. И.", "Орлов О. О.")'))
+        self.assertEqual(load_model(source)["info"]["student-label"], "Выполнили:")
+        meta.write_text(meta.read_text().replace('student-label: none', 'student-label: "Авторы"'))
+        self.assertEqual(load_model(source)["info"]["student-label"], "Авторы")
 
     def test_reference_must_precede_figure(self):
         path = self.project()

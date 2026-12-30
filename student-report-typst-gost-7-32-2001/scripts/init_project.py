@@ -9,7 +9,7 @@ import shutil
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("destination", type=Path)
-    ap.add_argument("--title", choices=("lab", "mai-course", "generic"))
+    ap.add_argument("--title", choices=("lab", "mai-course", "generic", "none"))
     ap.add_argument("--profile", choices=("student-lab", "student-course", "gost-2001-strict"), default="student-lab")
     args = ap.parse_args()
     target = args.destination.resolve()
@@ -24,10 +24,10 @@ def main():
     config = path.read_text(encoding="utf-8").replace('profile: "student-lab"', f'profile: "{args.profile}"')
     if args.profile == "student-course":
         config = config.replace("right: 10", "right: 15").replace("heading-bold: false", "heading-bold: true")
-        config = config.replace("heading-uppercase: false", "heading-uppercase: true")
+        config = config.replace('("left", "left", "left")', '("center", "center", "center")')
         config = config.replace('equation-numbering: "continuous"', 'equation-numbering: "section"')
         config = config.replace("contents: false", "contents: true")
-        for name, var, title in [("01-introduction", "introduction", "ВВЕДЕНИЕ"), ("03-conclusion", "conclusion", "ЗАКЛЮЧЕНИЕ")]:
+        for name, var, title in [("01-introduction", "introduction", "Введение"), ("03-conclusion", "conclusion", "Заключение")]:
             (target / f"chapters/{name}.typ").write_text(
                 '#import "../settings/blocks.typ": *\n'
                 f'#let {var} = (structural([{title}]),)\n', encoding="utf-8")
@@ -36,6 +36,10 @@ def main():
             '#let main-part = (section([Теоретическая часть]),\n'
             '  section([Практическая часть]), ..results)\n', encoding="utf-8")
     elif args.profile == "gost-2001-strict":
+        config = config.replace("structural-uppercase: false", "structural-uppercase: true")
+        config = config.replace('contents-title: "Содержание"', 'contents-title: "СОДЕРЖАНИЕ"')
+        config = config.replace("source-justify: true", "source-justify: false")
+        config = config.replace('caption-separator: " — "', 'caption-separator: " – "')
         config = config.replace("short-refs: true", "short-refs: false")
         config = config.replace("heading-bold: true", "heading-bold: false")
         config = config.replace('source-layout: "hanging"', 'source-layout: "paragraph"')
@@ -51,7 +55,7 @@ def main():
     meta.write_text(text, encoding="utf-8")
     print(f"Created {target}")
     if not args.title:
-        print("Title pending: ask the user (lab / mai-course / generic), then edit titles/selected.typ")
+        print("Title pending: ask the user (lab / mai-course / generic / none), then edit titles/selected.typ")
 
 
 if __name__ == "__main__":

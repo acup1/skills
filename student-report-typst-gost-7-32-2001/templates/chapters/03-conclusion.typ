@@ -1,5 +1,5 @@
 #import "../settings/blocks.typ": *
 #let conclusion = (
-  structural([ВЫВОД]),
+  structural([Вывод]),
   // para[Summarize only results supported by the evidence.],
 )
